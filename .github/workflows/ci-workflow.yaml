@@ -22,7 +22,10 @@ jobs:
       - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
+      # Dependabot PRs receive no Actions secrets, so skip GCP auth and image
+      # publishing for them; they still run tests and the Go build.
       - uses: 'google-github-actions/auth@3a3c4c57d294ef65efaaee4ff17b22fa88dd3c69' # v1
+        if: github.actor != 'dependabot[bot]'
         with:
           token_format: "access_token"
           project_id: ${{ secrets.PROJECT_ID }}
@@ -30,9 +33,11 @@ jobs:
           service_account: ${{ secrets.SERVICE_ACCOUNT }}
 
       - name: 'Set up Cloud SDK'
+        if: github.actor != 'dependabot[bot]'
         uses: 'google-github-actions/setup-gcloud@e30db14379863a8c79331b04a9969f4c1e225e0b' # v1
 
       - name: 'Use gcloud CLI'
+        if: github.actor != 'dependabot[bot]'
         run: gcloud info
 
       - uses: actions/setup-go@7b8cf10d4e4a01d4992d18a89f4d7dc5a3e6d6f4 # v4
@@ -52,6 +57,7 @@ jobs:
       - run: make go-build
 
       - name: Configure cgr.dev pull auth
+        if: github.actor != 'dependabot[bot]'
         run: |
           mkdir -p ~/.docker
           CGR_AUTH=$(gcloud secrets versions access latest \
@@ -66,9 +72,11 @@ jobs:
           fi
 
       - run: gcloud auth configure-docker ${{ secrets.REGISTRY }}
+        if: github.actor != 'dependabot[bot]'
 
       # Ubuntu-based broker
       - uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        if: github.actor != 'dependabot[bot]'
         with:
           context: .build
           file: Dockerfile
@@ -81,6 +89,7 @@ jobs:
 
       # Chainguard-based broker
       - uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
+        if: github.actor != 'dependabot[bot]'
         with:
           context: .build
           file: Dockerfile
