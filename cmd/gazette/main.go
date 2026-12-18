@@ -46,8 +46,6 @@ var Config = new(struct {
 		MaxReplication                 uint32        `long:"max-replication" env:"MAX_REPLICATION" default:"9" description:"Maximum effective replication of any one journal, which upper-bounds its stated replication."`
 		MinAppendRate                  uint32        `long:"min-append-rate" env:"MIN_APPEND_RATE" default:"65536" description:"Min rate (in bytes-per-sec) at which a client may stream Append RPC content. RPCs unable to sustain this rate are aborted"`
 		MinAppendRateGrace             time.Duration `long:"min-append-rate-grace" env:"MIN_APPEND_RATE_GRACE" default:"1s" description:"Window over which an Append RPC client may deliver no data before it's aborted for failing min-append-rate. Raise it to tolerate bursty writers which hold an append open between bursts"`
-		InitialWindowSize              int32         `long:"initial-window-size" env:"INITIAL_WINDOW_SIZE" default:"0" description:"HTTP/2 stream flow control window, in bytes. Zero (with initial-conn-window-size also zero) uses gRPC's dynamic BDP window sizing"`
-		InitialConnWindowSize          int32         `long:"initial-conn-window-size" env:"INITIAL_CONN_WINDOW_SIZE" default:"0" description:"HTTP/2 connection flow control window, in bytes. Zero (with initial-window-size also zero) uses gRPC's dynamic BDP window sizing"`
 		WatchDelay                     time.Duration `long:"watch-delay" env:"WATCH_DELAY" default:"30ms" description:"Delay applied to the application of watched Etcd events. Larger values amortize the processing of fast-changing Etcd keys."`
 		AuthKeys                       string        `long:"auth-keys" env:"AUTH_KEYS" description:"Whitespace or comma separated, base64-encoded keys used to sign (first key) and verify (all keys) Authorization tokens." json:"-"`
 		AutoSuspend                    bool          `long:"auto-suspend" env:"AUTO_SUSPEND" description:"Automatically suspend journals which have persisted all fragments"`
@@ -107,11 +105,6 @@ func (cmdServe) Execute(args []string) error {
 			Config.Broker.PeerCertFile, Config.Broker.PeerCertKeyFile, Config.Broker.PeerCAFile)
 		mbp.Must(err, "building peer TLS config")
 	}
-
-	// Must precede server.New, which builds the gRPC server and its loopback
-	// ClientConn with these windows already applied.
-	server.InitialWindowSize = Config.Broker.InitialWindowSize
-	server.InitialConnWindowSize = Config.Broker.InitialConnWindowSize
 
 	// Bind our server listener, grabbing a random available port if Port is zero.
 	srv, err := server.New("", Config.Broker.Host, Config.Broker.Port, serverTLS, peerTLS, Config.Broker.MaxGRPCRecvSize, nil)

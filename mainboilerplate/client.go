@@ -3,6 +3,7 @@ package mainboilerplate
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	grpc_prometheus "github.com/grpc-ecosystem/go-grpc-prometheus"
@@ -23,6 +24,12 @@ type AddressConfig struct {
 	TrustedCAFile string      `long:"trusted-ca-file" env:"TRUSTED_CA_FILE" default:"" description:"Path to the trusted CA for client verification of server certificates"`
 	AuthKeys      string      `long:"auth-keys" env:"AUTH_KEYS" description:"Whitespace or comma separated, base64-encoded keys. The first key is used to sign Authorization tokens." json:"-"`
 	AuthToken     string      `long:"auth-token" env:"AUTH_TOKEN" description:"Bearer token to use for authentication." json:"-"`
+	// StreamWindowSize is the HTTP/2 window this client advertises for each
+	// stream, which bounds how much a single RPC -- eg, the Read of one journal
+	// -- may have in flight before the client acknowledges it. MustDial already
+	// disables gRPC's dynamic window sizing (see below), so each stream is
+	// otherwise held at gRPC's static 64KB default.
+	StreamWindowSize int32 `long:"stream-window-size" env:"STREAM_WINDOW_SIZE" default:"0" description:"HTTP/2 flow control window advertised for each stream, in bytes. Bounds the in-flight data of one RPC, such as a journal read. Zero uses gRPC's 64KB static default; otherwise it must be at least 65536"`
 }
 
 // MustDial dials the server address using a protocol.Dispatcher balancer, and panics on error.
@@ -34,10 +41,9 @@ func (c *AddressConfig) MustDial(ctx context.Context) *grpc.ClientConn {
 	var backoffConfig = backoff.DefaultConfig
 	backoffConfig.MaxDelay = 5 * time.Second
 
-	// A single Gazette broker frequently serves LOTS of Journals, so flow
-	// control sizing matters here: see server.InitialConnWindowSize. Take
-	// whatever the brokers are configured with, so a client's windows match the
-	// cluster's rather than silently diverging.
+	flowControl, err := c.flowControlDialOptions()
+	Must(err, "invalid client flow control configuration")
+
 	cc, err := grpc.DialContext(ctx,
 		c.Address.GRPCAddr(),
 		append([]grpc.DialOption{
@@ -48,12 +54,41 @@ func (c *AddressConfig) MustDial(ctx context.Context) *grpc.ClientConn {
 			// Instrument client for gRPC metric collection.
 			grpc.WithUnaryInterceptor(grpc_prometheus.UnaryClientInterceptor),
 			grpc.WithStreamInterceptor(grpc_prometheus.StreamClientInterceptor),
-		}, server.FlowControlDialOptions()...)...,
+		}, flowControl...)...,
 	)
 	Must(err, "failed to dial remote service", "endpoint", c.Address)
 
 	return cc
 }
+
+// flowControlDialOptions returns the HTTP/2 flow control windows of the client.
+//
+// A single Gazette broker frequently serves LOTS of Journals.
+// Readers will start many concurrent reads of various journals,
+// but may process them in arbitrary orders, which means a journal
+// stream could be "readable" and have available stream-level flow control,
+// but still not send data because the connection-level flow control window
+// is filled. So, effectively disable connection-level flow control and use
+// only stream-level flow control.
+//
+// Configuring any window disables gRPC's dynamic (BDP) sizing for the whole
+// connection, so the stream window is static at 64KB unless StreamWindowSize
+// is set. gRPC silently ignores a window below 64KB, so such a value is an
+// error rather than a no-op.
+func (c *AddressConfig) flowControlDialOptions() ([]grpc.DialOption, error) {
+	var opts = []grpc.DialOption{grpc.WithInitialConnWindowSize(math.MaxInt32)}
+
+	if c.StreamWindowSize == 0 {
+		return opts, nil
+	} else if c.StreamWindowSize < minStreamWindowSize {
+		return nil, fmt.Errorf("stream-window-size %d is below gRPC's minimum of %d",
+			c.StreamWindowSize, minStreamWindowSize)
+	}
+	return append(opts, grpc.WithInitialWindowSize(c.StreamWindowSize)), nil
+}
+
+// minStreamWindowSize is gRPC's lower bound on a configured window.
+const minStreamWindowSize = 1 << 16
 
 // MustJournalClient dials and returns a new JournalClient.
 func (c *AddressConfig) MustJournalClient(ctx context.Context) pb.JournalClient {
