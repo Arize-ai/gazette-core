@@ -1,6 +1,6 @@
 module go.gazette.dev/core
 
-go 1.26.10
+go 1.26.12
 
 require (
 	cloud.google.com/go/storage v1.57.0
@@ -43,7 +43,7 @@ require (
 	github.com/stretchr/testify v1.12.1
 	go.etcd.io/etcd/api/v3 v3.6.14
 	go.etcd.io/etcd/client/v3 v3.6.14
-	golang.org/x/net v0.61.0
+	golang.org/x/net v0.62.0
 	golang.org/x/oauth2 v0.36.0
 	golang.org/x/sync v0.24.0
 	google.golang.org/api v0.264.0
