@@ -21,7 +21,8 @@ func (s *AnnounceSuite) TestAnnounceUpdateAndExpire(c *gc.C) {
 	var session, err = concurrency.NewSession(client, concurrency.WithTTL(5))
 	c.Check(err, gc.IsNil)
 
-	var a = Announce(client, key, "val-1", session.Lease())
+	a, err := Announce(client, key, "val-1", session.Lease())
+	c.Check(err, gc.IsNil)
 	c.Check(a.Update("val-2"), gc.IsNil)
 	c.Check(a.Update("val-3"), gc.IsNil)
 
@@ -43,7 +44,8 @@ func (s *AnnounceSuite) TestAnnounceConflict(c *gc.C) {
 	var session1, err = concurrency.NewSession(client, concurrency.WithTTL(5))
 	c.Check(err, gc.IsNil)
 
-	Announce(client, key, "value1", session1.Lease())
+	_, err = Announce(client, key, "value1", session1.Lease())
+	c.Check(err, gc.IsNil)
 
 	// Temporarily set the retry interval to a very short duration.
 	defer func(d time.Duration) {
@@ -61,7 +63,8 @@ func (s *AnnounceSuite) TestAnnounceConflict(c *gc.C) {
 	time.AfterFunc(10*announceConflictRetryInterval, func() {
 		c.Check(session1.Close(), gc.IsNil) // Prior key is removed with lease.
 	})
-	Announce(client, key, "value2", session2.Lease())
+	_, err = Announce(client, key, "value2", session2.Lease())
+	c.Check(err, gc.IsNil)
 
 	resp, err := client.Get(context.Background(), key)
 	c.Check(err, gc.IsNil)
@@ -78,15 +81,48 @@ func (s *AnnounceSuite) TestAnnounceIdempotency(c *gc.C) {
 	defer session.Close()
 
 	// First announce should succeed
-	var a1 = Announce(client, key, "value", session.Lease())
+	a1, err := Announce(client, key, "value", session.Lease())
+	c.Check(err, gc.IsNil)
 	c.Check(a1, gc.NotNil)
 
 	// Second announce with same lease should also succeed (idempotent)
-	var a2 = Announce(client, key, "value", session.Lease())
+	a2, err := Announce(client, key, "value", session.Lease())
+	c.Check(err, gc.IsNil)
 	c.Check(a2, gc.NotNil)
 
 	// Both announcements should have the same revision since they're the same key
 	c.Check(a1.Revision, gc.Equals, a2.Revision)
+}
+
+func (s *AnnounceSuite) TestAnnounceLeaseNotFound(c *gc.C) {
+	var client = etcdtest.TestClient()
+	defer etcdtest.Cleanup()
+	const key = "/announce/key"
+
+	var session1, err = concurrency.NewSession(client, concurrency.WithTTL(5))
+	c.Check(err, gc.IsNil)
+
+	_, err = Announce(client, key, "value1", session1.Lease())
+	c.Check(err, gc.IsNil)
+
+	defer func(d time.Duration) {
+		announceConflictRetryInterval = d
+	}(announceConflictRetryInterval)
+	announceConflictRetryInterval = time.Millisecond
+
+	grant, err := client.Grant(context.Background(), 5)
+	c.Check(err, gc.IsNil)
+
+	// Revoke the lease while Announce waits on the conflicting key, then
+	// remove that key so the next attempt writes under the revoked lease.
+	time.AfterFunc(10*announceConflictRetryInterval, func() {
+		_, err := client.Revoke(context.Background(), grant.ID)
+		c.Check(err, gc.IsNil)
+		c.Check(session1.Close(), gc.IsNil)
+	})
+	a, err := Announce(client, key, "value2", grant.ID)
+	c.Check(a, gc.IsNil)
+	c.Check(err, gc.ErrorMatches, `announcing key: etcdserver: requested lease not found`)
 }
 
 func (s *AnnounceSuite) TestBasicSessionStart(c *gc.C) {
@@ -127,8 +163,8 @@ func (s *AnnounceSuite) TestBasicSessionStart(c *gc.C) {
 	close(sigCh)
 
 	c.Check(args.Tasks.Wait(), gc.IsNil) // All tasks have exited.
-	c.Check(spec.E, gc.Equals, true) // Member was marked as exiting.
-	c.Check(spec.R, gc.Equals, 0)   // TODO(whb): Remove once backward compat is removed.
+	c.Check(spec.E, gc.Equals, true)     // Member was marked as exiting.
+	c.Check(spec.R, gc.Equals, 0)        // TODO(whb): Remove once backward compat is removed.
 
 	leasesResp, err := etcd.Leases(context.Background())
 	c.Check(err, gc.IsNil)
