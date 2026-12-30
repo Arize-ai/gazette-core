@@ -8,6 +8,7 @@ import (
 
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
+	"go.etcd.io/etcd/api/v3/v3rpc/rpctypes"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.etcd.io/etcd/client/v3/concurrency"
 	"go.gazette.dev/core/task"
@@ -26,8 +27,9 @@ type Announcement struct {
 
 // Announce a key and value to etcd under the LeaseID, asserting the key doesn't
 // already exist. If the key does exist, Announce will retry until it disappears
-// (eg, due to a former lease timeout).
-func Announce(etcd *clientv3.Client, key, value string, lease clientv3.LeaseID) *Announcement {
+// (eg, due to a former lease timeout). It returns an error if the lease itself
+// no longer exists, as no retry can then succeed.
+func Announce(etcd *clientv3.Client, key, value string, lease clientv3.LeaseID) (*Announcement, error) {
 	for {
 		var resp, err = etcd.Txn(context.Background()).
 			If(clientv3.Compare(clientv3.Version(key), "=", 0)).
@@ -42,7 +44,7 @@ func Announce(etcd *clientv3.Client, key, value string, lease clientv3.LeaseID) 
 					Key:      key,
 					Revision: resp.Header.Revision,
 					etcd:     etcd,
-				}
+				}, nil
 			} else {
 				// Key exists, check if it's ours
 				var kv = resp.Responses[0].GetResponseRange().Kvs[0]
@@ -52,11 +54,15 @@ func Announce(etcd *clientv3.Client, key, value string, lease clientv3.LeaseID) 
 						Key:      key,
 						Revision: kv.ModRevision,
 						etcd:     etcd,
-					}
+					}, nil
 				}
 				// Key exists with different lease, will retry
 				err = fmt.Errorf("key exists with different lease")
 			}
+		}
+
+		if errors.Is(err, rpctypes.ErrLeaseNotFound) {
+			return nil, errors.WithMessage(err, "announcing key")
 		}
 
 		log.WithFields(log.Fields{"err": err, "key": key}).
@@ -132,7 +138,10 @@ func StartSession(args SessionArgs) error {
 		}
 	})
 
-	var ann = Announce(args.Etcd, args.State.LocalKey, args.Spec.MarshalString(), lease.Lease())
+	ann, err := Announce(args.Etcd, args.State.LocalKey, args.Spec.MarshalString(), lease.Lease())
+	if err != nil {
+		return err
+	}
 
 	// Initialize the KeySpace at the announcement revision.
 	if err = args.State.KS.Load(context.Background(), args.Etcd, ann.Revision); err != nil {
